@@ -3,12 +3,18 @@ package com.example.zashcontainer;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -32,7 +38,7 @@ import java.util.Locale;
 /**
  * Refined 44dp Obsidian Glass Floating Ball with:
  * - Conflict-free gesture state machine:
- *   1. Tap: wake from semi-hidden edge dock, or toggle 7-action radial fan menu.
+ *   1. Tap: wake from semi-hidden edge dock, or toggle 3+4 concentric kaleidoscope petal rings.
  *   2. Short press + drag: dock freely to left/right edges, auto semi-hide (alpha=0.38) after 3.5s.
  *   3. Long press (~270ms) + slide left/right: frosted glass Quick-Switch HUD capsule for instant
  *      zero-reload site switching via WebTabPoolManager (slide up to cancel).
@@ -53,6 +59,7 @@ public class FloatingBallController {
         void onGoHome();
         void onOpenControlCenter();
         void onOpenSettings();
+        void onOpenMoreActions();
     }
 
     private enum GestureState {
@@ -75,8 +82,12 @@ public class FloatingBallController {
 
     private FrameLayout fabView;
     private ImageView fabIcon;
-    private final List<View> fanMenuItems = new ArrayList<>();
-    private ImageView uaFanIcon;
+    private View menuScrimView;
+    private KaleidoscopeOrbitView orbitView;
+    private final List<View> innerRingItems = new ArrayList<>();
+    private final List<View> outerRingItems = new ArrayList<>();
+    private ImageView uaRingIcon;
+    private View uaActiveDot;
 
     // Quick-Switch Frosted Glass HUD
     private LinearLayout hudContainer;
@@ -133,6 +144,7 @@ public class FloatingBallController {
         this.isDockedOnRight = prefs.getBoolean("fab_docked_right", true);
         this.savedYRatio = prefs.getFloat("fab_y_ratio", 0.58f);
 
+        initMenuScrim();
         initFanMenu();
         initFab();
         initQuickSwitchHud();
@@ -160,14 +172,17 @@ public class FloatingBallController {
     }
 
     public void refreshUaBadge() {
-        if (uaFanIcon != null) {
-            boolean desktop = actions.isDesktopUaActive();
-            uaFanIcon.setImageDrawable(LiteDashTheme.createIcon(
+        boolean desktop = actions.isDesktopUaActive();
+        if (uaRingIcon != null) {
+            uaRingIcon.setImageDrawable(LiteDashTheme.createIcon(
                     activity,
                     desktop ? LiteDashTheme.IconType.MOBILE : LiteDashTheme.IconType.DESKTOP,
                     desktop ? LiteDashTheme.ACCENT_EMERALD : LiteDashTheme.TEXT_PRIMARY,
-                    18f
+                    16.5f
             ));
+        }
+        if (uaActiveDot != null) {
+            uaActiveDot.setVisibility(desktop ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -214,11 +229,44 @@ public class FloatingBallController {
         fabView.setOnTouchListener(this::handleFabTouch);
     }
 
-    private void initFanMenu() {
-        fanMenuItems.clear();
+    private void initMenuScrim() {
+        menuScrimView = new View(activity);
+        menuScrimView.setBackgroundColor(Color.parseColor("#30050810"));
+        menuScrimView.setAlpha(0f);
+        menuScrimView.setVisibility(View.GONE);
+        menuScrimView.setClickable(true);
+        menuScrimView.setOnClickListener(v -> collapseMenu());
+        overlayRoot.addView(menuScrimView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
 
-        // 1. Refresh (tap: reload, long-press: hard reload)
-        addFanItem(LiteDashTheme.IconType.REFRESH, "刷新", LiteDashTheme.ACCENT_EMERALD,
+        orbitView = new KaleidoscopeOrbitView(activity);
+        orbitView.setVisibility(View.GONE);
+        orbitView.setAlpha(0f);
+        overlayRoot.addView(orbitView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+    }
+
+    private void initFanMenu() {
+        innerRingItems.clear();
+        outerRingItems.clear();
+        uaRingIcon = null;
+        uaActiveDot = null;
+
+        // ============================================================
+        // Inner Ring (3 high-frequency navigation petals, 40dp)
+        // ============================================================
+        // 1. Back
+        addRingItem(true, LiteDashTheme.IconType.BACK, "后退", LiteDashTheme.TEXT_PRIMARY, false,
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    toggleMenu(false);
+                    actions.onGoBack();
+                }, null);
+
+        // 2. Refresh (tap: reload, long-press: hard reload)
+        addRingItem(true, LiteDashTheme.IconType.REFRESH, "刷新", LiteDashTheme.ACCENT_EMERALD, false,
                 v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     toggleMenu(false);
@@ -231,24 +279,35 @@ public class FloatingBallController {
                     return true;
                 });
 
-        // 2. Back
-        addFanItem(LiteDashTheme.IconType.BACK, "后退", LiteDashTheme.TEXT_PRIMARY,
-                v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                    toggleMenu(false);
-                    actions.onGoBack();
-                }, null);
-
         // 3. Forward
-        addFanItem(LiteDashTheme.IconType.FORWARD, "前进", LiteDashTheme.TEXT_PRIMARY,
+        addRingItem(true, LiteDashTheme.IconType.FORWARD, "前进", LiteDashTheme.TEXT_PRIMARY, false,
                 v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     toggleMenu(false);
                     actions.onGoForward();
                 }, null);
 
-        // 4. Desktop/Mobile UA toggle
-        uaFanIcon = addFanItem(LiteDashTheme.IconType.DESKTOP, "UA", LiteDashTheme.TEXT_PRIMARY,
+        // ============================================================
+        // Outer Ring (4 staggered kaleidoscope petals, 36dp)
+        // ============================================================
+        // 1. Control Center
+        addRingItem(false, LiteDashTheme.IconType.GRID, "控制台", LiteDashTheme.ACCENT_EMERALD, false,
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    toggleMenu(false);
+                    actions.onOpenControlCenter();
+                }, null);
+
+        // 2. Home
+        addRingItem(false, LiteDashTheme.IconType.HOME, "主页", LiteDashTheme.ACCENT_ICE, false,
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    toggleMenu(false);
+                    actions.onGoHome();
+                }, null);
+
+        // 3. Desktop / Mobile UA toggle
+        addRingItem(false, LiteDashTheme.IconType.DESKTOP, "桌面版切换", LiteDashTheme.TEXT_PRIMARY, true,
                 v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     toggleMenu(false);
@@ -256,64 +315,84 @@ public class FloatingBallController {
                     refreshUaBadge();
                 }, null);
 
-        // 5. Home
-        addFanItem(LiteDashTheme.IconType.HOME, "主页", LiteDashTheme.ACCENT_ICE,
-                v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                    toggleMenu(false);
-                    actions.onGoHome();
-                }, null);
-
-        // 6. Control Center
-        addFanItem(LiteDashTheme.IconType.GRID, "面板", LiteDashTheme.ACCENT_EMERALD,
-                v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                    toggleMenu(false);
-                    actions.onOpenControlCenter();
-                }, null);
-
-        // 7. Settings
-        addFanItem(LiteDashTheme.IconType.SLIDERS, "设置", LiteDashTheme.TEXT_PRIMARY,
+        // 4. Settings (tap: system settings, long-press: quick more tools)
+        addRingItem(false, LiteDashTheme.IconType.SLIDERS, "设置", LiteDashTheme.TEXT_PRIMARY, false,
                 v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     toggleMenu(false);
                     actions.onOpenSettings();
-                }, null);
+                },
+                v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    toggleMenu(false);
+                    actions.onOpenMoreActions();
+                    return true;
+                });
     }
 
-    private ImageView addFanItem(
+    private FrameLayout addRingItem(
+            boolean isInnerRing,
             LiteDashTheme.IconType iconType,
             String contentDesc,
             int iconColor,
+            boolean isUaToggle,
             View.OnClickListener clickListener,
             @Nullable View.OnLongClickListener longClickListener
     ) {
-        int itemSize = LiteDashTheme.dp(activity, 40);
-        ImageView btn = new ImageView(activity);
-        btn.setContentDescription(contentDesc);
-        btn.setScaleType(ImageView.ScaleType.CENTER);
-        btn.setImageDrawable(LiteDashTheme.createIcon(activity, iconType, iconColor, 18f));
-        btn.setBackground(UiKit.rippleBox(
+        int sizeDp = isInnerRing ? 40 : 36;
+        int itemSize = LiteDashTheme.dp(activity, sizeDp);
+        int ringStroke = isInnerRing ? Color.parseColor("#476285") : Color.parseColor("#2F5A57");
+        int ringFill = isInnerRing ? Color.parseColor("#F0101727") : LiteDashTheme.SURFACE_GLASS_HUD;
+
+        FrameLayout container = new FrameLayout(activity);
+        container.setContentDescription(contentDesc);
+        container.setBackground(UiKit.rippleBox(
                 activity,
-                LiteDashTheme.SURFACE_GLASS_HUD,
+                ringFill,
                 LiteDashTheme.ACCENT_EMERALD_SOFT,
-                20f,
-                LiteDashTheme.BORDER_GLASS,
-                1f
+                sizeDp / 2f,
+                ringStroke,
+                1.1f
         ));
-        btn.setElevation(LiteDashTheme.dpf(activity, 8));
-        btn.setVisibility(View.GONE);
-        btn.setClickable(true);
-        btn.setOnClickListener(clickListener);
+        container.setElevation(LiteDashTheme.dpf(activity, isInnerRing ? 9 : 7));
+        container.setVisibility(View.GONE);
+        container.setClickable(true);
+        container.setOnClickListener(clickListener);
         if (longClickListener != null) {
-            btn.setOnLongClickListener(longClickListener);
+            container.setOnLongClickListener(longClickListener);
+        }
+
+        ImageView icon = new ImageView(activity);
+        icon.setScaleType(ImageView.ScaleType.CENTER);
+        icon.setImageDrawable(LiteDashTheme.createIcon(activity, iconType, iconColor, isInnerRing ? 18f : 16.5f));
+        container.addView(icon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        if (isUaToggle) {
+            uaRingIcon = icon;
+            View dot = new View(activity);
+            int dSize = LiteDashTheme.dp(activity, 8);
+            FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(dSize, dSize);
+            dLp.gravity = Gravity.TOP | Gravity.END;
+            dLp.topMargin = LiteDashTheme.dp(activity, 2.5f);
+            dLp.rightMargin = LiteDashTheme.dp(activity, 2.5f);
+            dot.setLayoutParams(dLp);
+            dot.setBackground(UiKit.box(activity, LiteDashTheme.ACCENT_EMERALD, 4f, ringFill, 1.2f));
+            dot.setVisibility(View.GONE);
+            container.addView(dot);
+            uaActiveDot = dot;
         }
 
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(itemSize, itemSize);
         params.gravity = Gravity.TOP | Gravity.START;
-        overlayRoot.addView(btn, params);
-        fanMenuItems.add(btn);
-        return btn;
+        overlayRoot.addView(container, params);
+        if (isInnerRing) {
+            innerRingItems.add(container);
+        } else {
+            outerRingItems.add(container);
+        }
+        return container;
     }
 
     private void initQuickSwitchHud() {
@@ -624,14 +703,14 @@ public class FloatingBallController {
             hudNextLabel.setText("");
             String onlyName = count == 1 ? switchCandidates.get(0).getName() : "轻舟";
             hudCenterName.setText(onlyName);
-            hudCenterHost.setText("暂无其他站点可切换");
+            hudCenterHost.setText(count == 1 ? "仅 1 个已打开会话" : "当前暂无已打开会话");
             hudAvatarLetter.setText(onlyName.isEmpty() ? "L" : onlyName.substring(0, 1).toUpperCase(Locale.ROOT));
             hudAvatarLetter.setBackground(UiKit.gradientBox(activity, LiteDashTheme.AVATAR_GRADIENTS[0], 15f, Color.TRANSPARENT, 0f));
             hudAvatarLetter.setVisibility(View.VISIBLE);
             hudAvatarIcon.setVisibility(View.GONE);
-            hudAliveDot.setVisibility(View.GONE);
+            hudAliveDot.setVisibility(count == 1 ? View.VISIBLE : View.GONE);
             hudDotsRow.removeAllViews();
-            hudHint.setText("在控制面板添加更多站点后，长按左右滑动即可秒切");
+            hudHint.setText("在控制台打开更多项目后，长按左右滑动即可秒切");
             return;
         }
 
@@ -639,8 +718,12 @@ public class FloatingBallController {
         SiteItem prev = switchCandidates.get((switchSelectedIndex - 1 + count) % count);
         SiteItem next = switchCandidates.get((switchSelectedIndex + 1) % count);
 
-        hudPrevLabel.setText("← " + prev.getName());
-        hudNextLabel.setText(next.getName() + " →");
+        boolean prevAlive = actions.isSiteKeepAlive(prev.getId());
+        boolean nextAlive = actions.isSiteKeepAlive(next.getId());
+        boolean selectedAlive = actions.isSiteKeepAlive(selected.getId());
+
+        hudPrevLabel.setText(buildSideSiteLabel(prev.getName(), prevAlive, true));
+        hudNextLabel.setText(buildSideSiteLabel(next.getName(), nextAlive, false));
 
         if (switchCancelled) {
             hudCenterCard.setBackground(UiKit.box(
@@ -660,9 +743,15 @@ public class FloatingBallController {
             ));
             hudCenterName.setText(selected.getName());
             hudCenterHost.setText(SiteUrlHelper.extractDisplayHost(selected.getUrl()));
-            hudHint.setText(isSame
-                    ? "← 左滑上一站  ·  右滑下一站 →"
-                    : "松手立即切换  ·  上滑取消");
+            if (isSame) {
+                hudHint.setText((prevAlive || nextAlive)
+                        ? "← 左右滑切换已打开会话 (" + count + ")  ·  上滑取消 →"
+                        : "← 左滑上一站  ·  右滑下一站 →");
+            } else {
+                hudHint.setText(selectedAlive
+                        ? "松手零重载秒切（保活中）  ·  上滑取消"
+                        : "松手立即切换  ·  上滑取消");
+            }
         }
 
         // Avatar + keep-alive dot
@@ -685,7 +774,7 @@ public class FloatingBallController {
             hudAvatarLetter.setVisibility(View.VISIBLE);
         }
 
-        // Pagination dots (cap to 9 visual dots if list is large)
+        // Pagination dots (highlight keep-alive active pages in soft emerald around center)
         hudDotsRow.removeAllViews();
         int maxDots = Math.min(count, 9);
         int dotHeight = LiteDashTheme.dp(activity, 5);
@@ -693,20 +782,57 @@ public class FloatingBallController {
         for (int i = 0; i < maxDots; i++) {
             int mappedIdx = (count <= 9) ? i : Math.min(count - 1, Math.round(i * (count - 1) / 8f));
             boolean isCurrent = (mappedIdx == switchSelectedIndex);
+            boolean dotAlive = actions.isSiteKeepAlive(switchCandidates.get(mappedIdx).getId());
             View dot = new View(activity);
-            int w = isCurrent ? LiteDashTheme.dp(activity, 14) : dotHeight;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, dotHeight);
+            int w = isCurrent ? LiteDashTheme.dp(activity, 16) : (dotAlive ? LiteDashTheme.dp(activity, 6) : dotHeight);
+            int h = dotAlive && !isCurrent ? LiteDashTheme.dp(activity, 6) : dotHeight;
+            int dotColor = isCurrent
+                    ? LiteDashTheme.ACCENT_EMERALD
+                    : (dotAlive ? Color.parseColor("#8A10B981") : Color.parseColor("#334155"));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
+            lp.gravity = Gravity.CENTER_VERTICAL;
             lp.setMargins(dotMargin, 0, dotMargin, 0);
             dot.setLayoutParams(lp);
-            dot.setBackground(UiKit.box(
-                    activity,
-                    isCurrent ? LiteDashTheme.ACCENT_EMERALD : Color.parseColor("#334155"),
-                    3f,
-                    Color.TRANSPARENT,
-                    0f
-            ));
+            dot.setBackground(UiKit.box(activity, dotColor, 3f, Color.TRANSPARENT, 0f));
             hudDotsRow.addView(dot);
         }
+    }
+
+    private CharSequence buildSideSiteLabel(String siteName, boolean isAlive, boolean isLeft) {
+        String name = siteName != null ? siteName : "";
+        SpannableStringBuilder ssb = new SpannableStringBuilder();
+        if (isLeft) {
+            ssb.append("← ");
+            if (isAlive) {
+                int start = ssb.length();
+                ssb.append("● ");
+                ssb.setSpan(new ForegroundColorSpan(LiteDashTheme.ACCENT_EMERALD), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            int nameStart = ssb.length();
+            ssb.append(name);
+            ssb.setSpan(
+                    new ForegroundColorSpan(isAlive ? LiteDashTheme.TEXT_PRIMARY : LiteDashTheme.TEXT_MUTED),
+                    nameStart,
+                    ssb.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            );
+        } else {
+            if (isAlive) {
+                int start = ssb.length();
+                ssb.append("● ");
+                ssb.setSpan(new ForegroundColorSpan(LiteDashTheme.ACCENT_EMERALD), start, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            int nameStart = ssb.length();
+            ssb.append(name);
+            ssb.setSpan(
+                    new ForegroundColorSpan(isAlive ? LiteDashTheme.TEXT_PRIMARY : LiteDashTheme.TEXT_MUTED),
+                    nameStart,
+                    ssb.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            );
+            ssb.append(" →");
+        }
+        return ssb;
     }
 
     private void showQuickSwitchHud() {
@@ -738,6 +864,191 @@ public class FloatingBallController {
                 .start();
     }
 
+    /**
+     * Immutable geometry result for the Double-Ring Kaleidoscope petal layout.
+     */
+    public static final class KaleidoscopeLayout {
+        public final float centerX;
+        public final float centerY;
+        public final float innerRadius;
+        public final float outerRadius;
+        public final float arcStartDeg;
+        public final float arcSweepDeg;
+        public final float[][] innerPositions;
+        public final float[][] outerPositions;
+        public final float[] outerAnglesDeg;
+
+        KaleidoscopeLayout(
+                float centerX,
+                float centerY,
+                float innerRadius,
+                float outerRadius,
+                float arcStartDeg,
+                float arcSweepDeg,
+                float[][] innerPositions,
+                float[][] outerPositions,
+                float[] outerAnglesDeg
+        ) {
+            this.centerX = centerX;
+            this.centerY = centerY;
+            this.innerRadius = innerRadius;
+            this.outerRadius = outerRadius;
+            this.arcStartDeg = arcStartDeg;
+            this.arcSweepDeg = arcSweepDeg;
+            this.innerPositions = innerPositions;
+            this.outerPositions = outerPositions;
+            this.outerAnglesDeg = outerAnglesDeg;
+        }
+    }
+
+    /**
+     * Pure-math Double-Ring Kaleidoscope layout solver (JVM unit-testable).
+     * Places outer petals along the outer arc and staggers inner petals at exact midpoint angles
+     * so petals interleave like a kaleidoscope with zero overlap and zero screen clipping.
+     */
+    public static KaleidoscopeLayout computeKaleidoscopeLayout(
+            float fabCenterX,
+            float fabCenterY,
+            boolean dockedOnRight,
+            int innerCount,
+            int outerCount,
+            float innerSizePx,
+            float outerSizePx,
+            float minInnerGapPx,
+            float minRadialGapPx,
+            float minX,
+            float maxX,
+            float minY,
+            float maxY,
+            float baseInnerRadiusPx,
+            float baseOuterRadiusPx,
+            float maxOuterRadiusPx
+    ) {
+        float innerHalf = innerSizePx / 2f;
+        float outerHalf = outerSizePx / 2f;
+        float safeLeft = minX + outerHalf;
+        float safeRight = Math.max(safeLeft, maxX - outerHalf);
+        float safeTop = minY + outerHalf;
+        float safeBottom = Math.max(safeTop, maxY - outerHalf);
+
+        float spaceTop = Math.max(0f, fabCenterY - safeTop);
+        float spaceBottom = Math.max(0f, safeBottom - fabCenterY);
+        float spaceInward = dockedOnRight
+                ? Math.max(0f, fabCenterX - safeLeft)
+                : Math.max(0f, safeRight - fabCenterX);
+
+        float radialMinDelta = innerHalf + outerHalf + Math.max(0f, minRadialGapPx);
+        float effectiveMaxOuterR = Math.max(baseOuterRadiusPx, Math.min(maxOuterRadiusPx, spaceInward));
+
+        float innerRadius = baseInnerRadiusPx;
+        float outerRadius = Math.min(effectiveMaxOuterR, Math.max(baseOuterRadiusPx, innerRadius + radialMinDelta));
+
+        double upDeg = 0;
+        double downDeg = 0;
+
+        for (int pass = 0; pass < 4; pass++) {
+            double maxUpRad = Math.asin(Math.max(0.0, Math.min(1.0, spaceTop / Math.max(1f, outerRadius))));
+            double maxDownRad = Math.asin(Math.max(0.0, Math.min(1.0, spaceBottom / Math.max(1f, outerRadius))));
+            upDeg = Math.min(84.0, Math.toDegrees(maxUpRad));
+            downDeg = Math.min(84.0, Math.toDegrees(maxDownRad));
+
+            double totalAvail = upDeg + downDeg;
+            double desiredSweep = Math.min(totalAvail, 118.0);
+            if (totalAvail > desiredSweep) {
+                double halfDesired = desiredSweep / 2.0;
+                if (upDeg >= halfDesired && downDeg >= halfDesired) {
+                    upDeg = halfDesired;
+                    downDeg = halfDesired;
+                } else if (upDeg < halfDesired) {
+                    downDeg = Math.min(downDeg, desiredSweep - upDeg);
+                } else {
+                    upDeg = Math.min(upDeg, desiredSweep - downDeg);
+                }
+            }
+
+            double sweep = Math.max(24.0, upDeg + downDeg);
+            // Outer petals span [0..outerCount-1] -> step = sweep / (outerCount - 1)
+            // Inner petals sit at midpoints -> same angular step!
+            int intervals = Math.max(1, Math.max(outerCount - 1, innerCount));
+            double stepDeg = sweep / intervals;
+            double sinHalf = Math.sin(Math.toRadians(stepDeg / 2.0));
+
+            if (sinHalf > 0.01) {
+                float minInnerCenterDist = innerSizePx + Math.max(0f, minInnerGapPx);
+                float neededInnerR = (float) (minInnerCenterDist / (2.0 * sinHalf));
+                float maxAllowedInnerR = Math.max(baseInnerRadiusPx, effectiveMaxOuterR - radialMinDelta);
+                innerRadius = Math.max(baseInnerRadiusPx, Math.min(maxAllowedInnerR, neededInnerR));
+
+                float minOuterCenterDist = outerSizePx + Math.max(0f, minInnerGapPx);
+                float neededOuterR = (float) (minOuterCenterDist / (2.0 * sinHalf));
+                outerRadius = Math.min(effectiveMaxOuterR, Math.max(baseOuterRadiusPx, Math.max(neededOuterR, innerRadius + radialMinDelta)));
+            }
+        }
+
+        // Final angle clamp for converged outerRadius
+        upDeg = Math.min(upDeg, Math.min(84.0, Math.toDegrees(Math.asin(Math.max(0.0, Math.min(1.0, spaceTop / Math.max(1f, outerRadius)))))));
+        downDeg = Math.min(downDeg, Math.min(84.0, Math.toDegrees(Math.asin(Math.max(0.0, Math.min(1.0, spaceBottom / Math.max(1f, outerRadius)))))));
+
+        double totalSweep = upDeg + downDeg;
+        double outerStepDeg = outerCount > 1 ? totalSweep / (outerCount - 1) : 0.0;
+
+        float[][] outerPos = new float[outerCount][2];
+        float[] outerAngles = new float[outerCount];
+        for (int i = 0; i < outerCount; i++) {
+            double relDeg = outerCount > 1 ? (-upDeg + i * outerStepDeg) : 0.0;
+            double angleDeg = dockedOnRight ? (180.0 - relDeg) : relDeg;
+            outerAngles[i] = (float) angleDeg;
+            double rad = Math.toRadians(angleDeg);
+            float cx = (float) (fabCenterX + outerRadius * Math.cos(rad));
+            float cy = (float) (fabCenterY + outerRadius * Math.sin(rad));
+            cx = Math.max(safeLeft, Math.min(cx, safeRight));
+            cy = Math.max(safeTop, Math.min(cy, safeBottom));
+            outerPos[i][0] = cx - outerHalf;
+            outerPos[i][1] = cy - outerHalf;
+        }
+
+        float[][] innerPos = new float[innerCount][2];
+        float innerSafeLeft = minX + innerHalf;
+        float innerSafeRight = Math.max(innerSafeLeft, maxX - innerHalf);
+        float innerSafeTop = minY + innerHalf;
+        float innerSafeBottom = Math.max(innerSafeTop, maxY - innerHalf);
+
+        for (int i = 0; i < innerCount; i++) {
+            // Exact midpoint between outer petal i and i+1 (kaleidoscope staggering)
+            double relDeg;
+            if (outerCount == innerCount + 1 && outerCount > 1) {
+                relDeg = -upDeg + (i + 0.5) * outerStepDeg;
+            } else if (innerCount > 1) {
+                relDeg = -upDeg + i * (totalSweep / (innerCount - 1));
+            } else {
+                relDeg = 0.0;
+            }
+            double angleDeg = dockedOnRight ? (180.0 - relDeg) : relDeg;
+            double rad = Math.toRadians(angleDeg);
+            float cx = (float) (fabCenterX + innerRadius * Math.cos(rad));
+            float cy = (float) (fabCenterY + innerRadius * Math.sin(rad));
+            cx = Math.max(innerSafeLeft, Math.min(cx, innerSafeRight));
+            cy = Math.max(innerSafeTop, Math.min(cy, innerSafeBottom));
+            innerPos[i][0] = cx - innerHalf;
+            innerPos[i][1] = cy - innerHalf;
+        }
+
+        float arcStartDeg = dockedOnRight ? (float) (180.0 - downDeg) : (float) (-upDeg);
+        float arcSweepDeg = (float) totalSweep;
+
+        return new KaleidoscopeLayout(
+                fabCenterX,
+                fabCenterY,
+                innerRadius,
+                outerRadius,
+                arcStartDeg,
+                arcSweepDeg,
+                innerPos,
+                outerPos,
+                outerAngles
+        );
+    }
+
     private void toggleMenu(boolean expand) {
         isMenuExpanded = expand;
         cancelAutoHide();
@@ -757,52 +1068,117 @@ public class FloatingBallController {
             ));
             fabView.animate().rotation(90f).setInterpolator(new OvershootInterpolator(1.3f)).setDuration(240).start();
 
-            double startAngle;
-            double sweepAngle = 112.0;
-            float radius = LiteDashTheme.dpf(activity, 114);
-
-            if (isDockedOnRight && isDockedOnBottom) {
-                startAngle = 172.0;
-            } else if (isDockedOnRight) {
-                startAngle = 82.0;
-            } else if (isDockedOnBottom) {
-                startAngle = 256.0;
-            } else {
-                startAngle = -14.0;
+            if (menuScrimView != null) {
+                menuScrimView.animate().cancel();
+                menuScrimView.setVisibility(View.VISIBLE);
+                menuScrimView.animate().alpha(1f).setDuration(180).start();
             }
 
-            int count = fanMenuItems.size();
-            double step = count > 1 ? sweepAngle / (count - 1) : 0;
-            int minX = LiteDashTheme.dp(activity, 8);
-            int minY = safeTopPx + LiteDashTheme.dp(activity, 8);
-            int maxBottom = screenH - Math.max(navBottomPx, imeBottomPx) - LiteDashTheme.dp(activity, 8);
+            float innerSizePx = (!innerRingItems.isEmpty() && innerRingItems.get(0).getWidth() > 0)
+                    ? innerRingItems.get(0).getWidth()
+                    : LiteDashTheme.dpf(activity, 40);
+            float outerSizePx = (!outerRingItems.isEmpty() && outerRingItems.get(0).getWidth() > 0)
+                    ? outerRingItems.get(0).getWidth()
+                    : LiteDashTheme.dpf(activity, 36);
 
-            for (int i = 0; i < count; i++) {
-                View item = fanMenuItems.get(i);
-                int iw = item.getWidth() > 0 ? item.getWidth() : LiteDashTheme.dp(activity, 40);
-                int ih = item.getHeight() > 0 ? item.getHeight() : LiteDashTheme.dp(activity, 40);
-                double rad = Math.toRadians(startAngle + i * step);
+            float edgePad = LiteDashTheme.dpf(activity, 10);
+            float minY = safeTopPx + LiteDashTheme.dpf(activity, 12);
+            float maxY = screenH - Math.max(navBottomPx, imeBottomPx) - LiteDashTheme.dpf(activity, 12);
 
-                float tx = (float) (fabCenterX + radius * Math.cos(rad) - iw / 2f);
-                float ty = (float) (fabCenterY + radius * Math.sin(rad) - ih / 2f);
-                tx = Math.max(minX, Math.min(tx, screenW - iw - minX));
-                ty = Math.max(minY, Math.min(ty, maxBottom - ih));
+            KaleidoscopeLayout layout = computeKaleidoscopeLayout(
+                    fabCenterX,
+                    fabCenterY,
+                    isDockedOnRight,
+                    innerRingItems.size(),
+                    outerRingItems.size(),
+                    innerSizePx,
+                    outerSizePx,
+                    LiteDashTheme.dpf(activity, 10),
+                    LiteDashTheme.dpf(activity, 16),
+                    edgePad,
+                    screenW - edgePad,
+                    minY,
+                    maxY,
+                    LiteDashTheme.dpf(activity, 78),
+                    LiteDashTheme.dpf(activity, 134),
+                    LiteDashTheme.dpf(activity, 168)
+            );
 
+            if (orbitView != null) {
+                orbitView.setLayout(layout);
+                orbitView.animate().cancel();
+                orbitView.setPivotX(fabCenterX);
+                orbitView.setPivotY(fabCenterY);
+                orbitView.setScaleX(0.55f);
+                orbitView.setScaleY(0.55f);
+                orbitView.setRotation(isDockedOnRight ? 14f : -14f);
+                orbitView.setAlpha(0f);
+                orbitView.setVisibility(View.VISIBLE);
+                orbitView.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .rotation(0f)
+                        .alpha(1f)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .setDuration(240)
+                        .start();
+            }
+
+            // Inner ring blooms first with subtle clockwise/CCW swirl
+            float innerInitRot = isDockedOnRight ? 26f : -26f;
+            for (int i = 0; i < innerRingItems.size(); i++) {
+                View item = innerRingItems.get(i);
+                int iw = item.getWidth() > 0 ? item.getWidth() : Math.round(innerSizePx);
+                int ih = item.getHeight() > 0 ? item.getHeight() : Math.round(innerSizePx);
+
+                item.animate().cancel();
                 item.setX(fabCenterX - iw / 2f);
                 item.setY(fabCenterY - ih / 2f);
-                item.setScaleX(0.2f);
-                item.setScaleY(0.2f);
+                item.setScaleX(0.25f);
+                item.setScaleY(0.25f);
+                item.setRotation(innerInitRot);
                 item.setAlpha(0f);
                 item.setVisibility(View.VISIBLE);
 
                 item.animate()
-                        .x(tx)
-                        .y(ty)
+                        .x(layout.innerPositions[i][0])
+                        .y(layout.innerPositions[i][1])
                         .scaleX(1f)
                         .scaleY(1f)
+                        .rotation(0f)
                         .alpha(1f)
-                        .setInterpolator(new OvershootInterpolator(1.35f))
-                        .setDuration(220 + i * 22L)
+                        .setStartDelay(i * 18L)
+                        .setInterpolator(new OvershootInterpolator(1.26f))
+                        .setDuration(220)
+                        .start();
+            }
+
+            // Outer ring blooms 45ms later with counter-rotation into staggered petal slots
+            float outerInitRot = -innerInitRot;
+            for (int i = 0; i < outerRingItems.size(); i++) {
+                View item = outerRingItems.get(i);
+                int iw = item.getWidth() > 0 ? item.getWidth() : Math.round(outerSizePx);
+                int ih = item.getHeight() > 0 ? item.getHeight() : Math.round(outerSizePx);
+
+                item.animate().cancel();
+                item.setX(fabCenterX - iw / 2f);
+                item.setY(fabCenterY - ih / 2f);
+                item.setScaleX(0.2f);
+                item.setScaleY(0.2f);
+                item.setRotation(outerInitRot);
+                item.setAlpha(0f);
+                item.setVisibility(View.VISIBLE);
+
+                item.animate()
+                        .x(layout.outerPositions[i][0])
+                        .y(layout.outerPositions[i][1])
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .rotation(0f)
+                        .alpha(1f)
+                        .setStartDelay(45L + i * 22L)
+                        .setInterpolator(new OvershootInterpolator(1.18f))
+                        .setDuration(245)
                         .start();
             }
         } else {
@@ -811,20 +1187,130 @@ public class FloatingBallController {
             ));
             fabView.animate().rotation(0f).setInterpolator(new DecelerateInterpolator()).setDuration(190).start();
 
-            for (View item : fanMenuItems) {
-                int iw = item.getWidth() > 0 ? item.getWidth() : LiteDashTheme.dp(activity, 40);
-                int ih = item.getHeight() > 0 ? item.getHeight() : LiteDashTheme.dp(activity, 40);
+            if (menuScrimView != null && menuScrimView.getVisibility() == View.VISIBLE) {
+                menuScrimView.animate().cancel();
+                menuScrimView.animate()
+                        .alpha(0f)
+                        .setDuration(160)
+                        .withEndAction(() -> menuScrimView.setVisibility(View.GONE))
+                        .start();
+            }
+
+            if (orbitView != null && orbitView.getVisibility() == View.VISIBLE) {
+                orbitView.animate().cancel();
+                orbitView.animate()
+                        .scaleX(0.6f)
+                        .scaleY(0.6f)
+                        .rotation(isDockedOnRight ? -12f : 12f)
+                        .alpha(0f)
+                        .setDuration(160)
+                        .withEndAction(() -> orbitView.setVisibility(View.GONE))
+                        .start();
+            }
+
+            // Outer ring folds first
+            for (View item : outerRingItems) {
+                int iw = item.getWidth() > 0 ? item.getWidth() : LiteDashTheme.dp(activity, 36);
+                int ih = item.getHeight() > 0 ? item.getHeight() : LiteDashTheme.dp(activity, 36);
+                item.animate().cancel();
                 item.animate()
                         .x(fabCenterX - iw / 2f)
                         .y(fabCenterY - ih / 2f)
                         .scaleX(0.2f)
                         .scaleY(0.2f)
+                        .rotation(isDockedOnRight ? -18f : 18f)
                         .alpha(0f)
-                        .setDuration(160)
+                        .setStartDelay(0L)
+                        .setDuration(145)
+                        .withEndAction(() -> item.setVisibility(View.GONE))
+                        .start();
+            }
+
+            // Inner ring follows 25ms later
+            for (View item : innerRingItems) {
+                int iw = item.getWidth() > 0 ? item.getWidth() : LiteDashTheme.dp(activity, 40);
+                int ih = item.getHeight() > 0 ? item.getHeight() : LiteDashTheme.dp(activity, 40);
+                item.animate().cancel();
+                item.animate()
+                        .x(fabCenterX - iw / 2f)
+                        .y(fabCenterY - ih / 2f)
+                        .scaleX(0.2f)
+                        .scaleY(0.2f)
+                        .rotation(isDockedOnRight ? 18f : -18f)
+                        .alpha(0f)
+                        .setStartDelay(25L)
+                        .setDuration(150)
                         .withEndAction(() -> item.setVisibility(View.GONE))
                         .start();
             }
             scheduleAutoHide();
+        }
+    }
+
+    /**
+     * Renders twin glowing concentric kaleidoscope orbital arcs and faint radial spokes.
+     */
+    private static final class KaleidoscopeOrbitView extends View {
+        private final Paint innerArcPaint;
+        private final Paint outerArcPaint;
+        private final Paint spokePaint;
+        private final RectF innerRect = new RectF();
+        private final RectF outerRect = new RectF();
+        @Nullable private KaleidoscopeLayout layout;
+
+        KaleidoscopeOrbitView(Activity activity) {
+            super(activity);
+            setClickable(false);
+            setFocusable(false);
+
+            innerArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            innerArcPaint.setStyle(Paint.Style.STROKE);
+            innerArcPaint.setStrokeWidth(LiteDashTheme.dpf(activity, 1.15f));
+            innerArcPaint.setStrokeCap(Paint.Cap.ROUND);
+            innerArcPaint.setColor(Color.parseColor("#5C38BDF8"));
+
+            outerArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            outerArcPaint.setStyle(Paint.Style.STROKE);
+            outerArcPaint.setStrokeWidth(LiteDashTheme.dpf(activity, 1.15f));
+            outerArcPaint.setStrokeCap(Paint.Cap.ROUND);
+            outerArcPaint.setColor(Color.parseColor("#5C10B981"));
+
+            spokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            spokePaint.setStyle(Paint.Style.STROKE);
+            spokePaint.setStrokeWidth(LiteDashTheme.dpf(activity, 0.8f));
+            spokePaint.setColor(Color.parseColor("#2494A3B8"));
+        }
+
+        void setLayout(@Nullable KaleidoscopeLayout layout) {
+            this.layout = layout;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(@NonNull Canvas canvas) {
+            super.onDraw(canvas);
+            if (layout == null) return;
+
+            float cx = layout.centerX;
+            float cy = layout.centerY;
+            float rIn = layout.innerRadius;
+            float rOut = layout.outerRadius;
+
+            // Subtle kaleidoscope radial spokes from FAB edge to outer ring
+            float startR = rIn * 0.42f;
+            for (float angleDeg : layout.outerAnglesDeg) {
+                double rad = Math.toRadians(angleDeg);
+                float cos = (float) Math.cos(rad);
+                float sin = (float) Math.sin(rad);
+                canvas.drawLine(cx + startR * cos, cy + startR * sin, cx + rOut * cos, cy + rOut * sin, spokePaint);
+            }
+
+            float padDeg = 5f;
+            innerRect.set(cx - rIn, cy - rIn, cx + rIn, cy + rIn);
+            canvas.drawArc(innerRect, layout.arcStartDeg - padDeg, layout.arcSweepDeg + padDeg * 2f, false, innerArcPaint);
+
+            outerRect.set(cx - rOut, cy - rOut, cx + rOut, cy + rOut);
+            canvas.drawArc(outerRect, layout.arcStartDeg - padDeg, layout.arcSweepDeg + padDeg * 2f, false, outerArcPaint);
         }
     }
 

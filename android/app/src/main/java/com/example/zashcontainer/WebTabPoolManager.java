@@ -7,7 +7,9 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.net.http.SslError;
+import android.os.Build;
 import android.os.Handler;
+import android.view.autofill.AutofillManager;
 import android.os.Looper;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -248,6 +250,58 @@ public class WebTabPoolManager {
         return activeTab != null ? activeTab.site : null;
     }
 
+    public boolean isTabOpen(@Nullable String tabKey) {
+        return tabKey != null && tabPool.containsKey(tabKey);
+    }
+
+    @Nullable
+    public String getActiveTabKey() {
+        if (activeTab == null || !tabPool.containsKey(activeTab.tabKey)) {
+            return null;
+        }
+        return activeTab.tabKey;
+    }
+
+    @Nullable
+    public SiteItem getActiveSiteOrSnapshot() {
+        if (activeTab == null || !tabPool.containsKey(activeTab.tabKey)) {
+            return null;
+        }
+        if (activeTab.site != null) {
+            return activeTab.site;
+        }
+        return buildEphemeralSnapshot(activeTab);
+    }
+
+    @NonNull
+    public List<SiteItem> getEphemeralOpenSiteSnapshots() {
+        List<SiteItem> list = new ArrayList<>();
+        for (String key : mruOrder) {
+            WebTab tab = tabPool.get(key);
+            if (tab != null && tab.site == null) {
+                SiteItem snap = buildEphemeralSnapshot(tab);
+                if (snap != null) {
+                    list.add(snap);
+                }
+            }
+        }
+        return list;
+    }
+
+    @Nullable
+    private SiteItem buildEphemeralSnapshot(@NonNull WebTab tab) {
+        String url = SiteUrlHelper.isHttpUrl(tab.currentUrl) ? tab.currentUrl : tab.lastValidUrl;
+        if (!SiteUrlHelper.isHttpUrl(url)) {
+            return null;
+        }
+        String title = (tab.pageTitle != null && !tab.pageTitle.trim().isEmpty())
+                ? tab.pageTitle.trim()
+                : SiteUrlHelper.extractDisplayHost(url);
+        SiteItem snap = new SiteItem(title, url);
+        snap.setId(tab.tabKey);
+        return snap;
+    }
+
     public List<String> getMruSiteIds() {
         return new ArrayList<>(mruOrder);
     }
@@ -287,13 +341,15 @@ public class WebTabPoolManager {
         String key = site.getId();
         WebTab existing = tabPool.get(key);
         if (existing != null) {
-            existing.site = site.copy();
-            existing.configuredUa = site.getUa();
-            existing.topPaddingMode = site.getTopPaddingMode();
-            existing.cacheMode = site.getCacheMode();
-            applyTabRuntimeSettings(existing);
+            if (!key.startsWith("ephemeral:")) {
+                existing.site = site.copy();
+                existing.configuredUa = site.getUa();
+                existing.topPaddingMode = site.getTopPaddingMode();
+                existing.cacheMode = site.getCacheMode();
+                applyTabRuntimeSettings(existing);
+            }
             activateTab(existing, direction);
-            if (forceRootUrl) {
+            if (forceRootUrl && !key.startsWith("ephemeral:")) {
                 existing.isErrorPageActive = false;
                 host.onApplyEffectiveProxy(site, () -> existing.webView.loadUrl(site.getUrl()));
             }
@@ -469,22 +525,154 @@ public class WebTabPoolManager {
     }
 
     public void removeSiteTab(@NonNull String siteId) {
-        WebTab tab = tabPool.remove(siteId);
-        mruOrder.remove(siteId);
-        if (tab == null) return;
-        if (tab == activeTab) {
-            SiteItem fallback = siteManager.getDefaultSite();
-            if (fallback != null && !siteId.equals(fallback.getId())) {
-                switchToSite(fallback, 0, false);
+        closeTab(siteId);
+    }
+
+    /**
+     * Closes an open/keep-alive tab by key and frees its WebView resources.
+     * - Background tab: cleanly destroyed (or primary bridge safely parked without destroy).
+     * - Active tab with other open tabs: switches seamlessly to the next most-recently-used tab.
+     * - Last open tab: resets primary bridge back to the local LiteDash launcher page.
+     */
+    public boolean closeTab(@NonNull String tabKey) {
+        WebTab target = tabPool.remove(tabKey);
+        mruOrder.remove(tabKey);
+        if (target == null) {
+            return false;
+        }
+
+        // Persist last valid URL before closing
+        if (target.site != null && SiteUrlHelper.isHttpUrl(target.lastValidUrl)) {
+            siteManager.updateSiteLastUrl(target.site.getId(), target.lastValidUrl);
+        }
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
+
+        boolean wasActive = (target == activeTab);
+        if (!wasActive) {
+            releaseTabView(target);
+            return true;
+        }
+
+        // Active tab is being closed: cancel stale autofill session & release cleanly first
+        cancelAutofillSession();
+        activeTab = null;
+        releaseTabView(target);
+
+        WebTab nextTab = findNextAliveTab();
+        if (nextTab != null) {
+            activateTab(nextTab, 0);
+            persistActiveTabState();
+            return true;
+        }
+
+        // All open tabs closed -> park on LiteDash local home page
+        showLocalLauncherOnPrimaryTab();
+        return true;
+    }
+
+    /**
+     * Closes all keep-alive tabs except the currently active tab.
+     */
+    public int closeOtherBackgroundTabs() {
+        List<String> keysToClose = new ArrayList<>();
+        for (String key : new ArrayList<>(tabPool.keySet())) {
+            WebTab tab = tabPool.get(key);
+            if (tab != null && tab != activeTab) {
+                keysToClose.add(key);
             }
         }
+        int closed = 0;
+        for (String key : keysToClose) {
+            if (closeTab(key)) {
+                closed++;
+            }
+        }
+        return closed;
+    }
+
+    @Nullable
+    private WebTab findNextAliveTab() {
+        for (String key : mruOrder) {
+            WebTab candidate = tabPool.get(key);
+            if (candidate != null) {
+                return candidate;
+            }
+        }
+        for (WebTab candidate : tabPool.values()) {
+            if (candidate != null) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private void releaseTabView(@NonNull WebTab tab) {
         if (!tab.isPrimaryBridgeWebView) {
             destroyTabView(tab);
         } else {
+            try {
+                setTabAutofillActive(tab, false);
+                tab.container.animate().cancel();
+                tab.container.setVisibility(View.GONE);
+                tab.container.setTranslationX(0f);
+                tab.container.setAlpha(1f);
+                tab.webView.stopLoading();
+                tab.webView.loadUrl("about:blank");
+            } catch (Exception ignored) {}
             primaryTabClaimed = false;
             tab.tabKey = "__primary__";
             tab.site = null;
+            tab.currentUrl = "";
+            tab.lastValidUrl = "";
+            tab.pageTitle = "";
+            tab.isDesktopUa = false;
+            tab.isErrorPageActive = false;
+            tab.isOfflineSnapshot = false;
+            tab.offlineSnapshotSavedAt = 0L;
         }
+    }
+
+    private void showLocalLauncherOnPrimaryTab() {
+        if (primaryTab == null) return;
+        primaryTabClaimed = false;
+        primaryTab.tabKey = "__primary__";
+        primaryTab.site = null;
+        primaryTab.currentUrl = "";
+        primaryTab.lastValidUrl = "";
+        primaryTab.pageTitle = "轻舟";
+        primaryTab.topPaddingMode = SiteItem.TOP_MODE_SMART_BAR;
+        primaryTab.isDesktopUa = false;
+        primaryTab.isErrorPageActive = false;
+        primaryTab.isOfflineSnapshot = false;
+        primaryTab.offlineSnapshotSavedAt = 0L;
+
+        cancelAutofillSession();
+        activeTab = primaryTab;
+        setTabAutofillActive(primaryTab, true);
+        primaryTab.container.animate().cancel();
+        primaryTab.container.setVisibility(View.VISIBLE);
+        primaryTab.container.setAlpha(1f);
+        primaryTab.container.setTranslationX(0f);
+        primaryTab.container.bringToFront();
+
+        safeAreaController.applyMode(SiteItem.TOP_MODE_SMART_BAR, primaryTab.webView);
+        prefs.edit()
+                .remove("last_visited_site_id")
+                .remove("last_visited_url")
+                .apply();
+
+        String localUrl = null;
+        try {
+            localUrl = capacitorBridge.getLocalUrl();
+        } catch (Exception ignored) {}
+        if (localUrl == null || localUrl.isEmpty()) {
+            localUrl = "http://localhost";
+        }
+        primaryTab.webView.loadUrl(localUrl);
+        host.onOfflineSnapshotStateChanged(false, 0L);
+        host.onActiveTabChanged(primaryTab);
     }
 
     public void onNetworkRestored() {
@@ -557,6 +745,7 @@ public class WebTabPoolManager {
             WebView wv = new WebView(activity);
             SafeSwipeRefreshLayout srl = wrapInRefreshLayout(wv);
             srl.setVisibility(View.GONE);
+            srl.setAutofillActive(false);
             stageContainer.addView(srl, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -613,6 +802,22 @@ public class WebTabPoolManager {
         mruOrder.remove(incoming.tabKey);
         mruOrder.addFirst(incoming.tabKey);
 
+        // Immediately isolate Autofill / Accessibility / Focus BEFORE transition animation starts
+        // so background WebViews never leak stale webDomain (e.g. 192.168.5.1) to Bitwarden.
+        if (outgoing != null && outgoing != incoming) {
+            cancelAutofillSession();
+            setTabAutofillActive(outgoing, false);
+        }
+        for (WebTab t : tabPool.values()) {
+            if (t != incoming) {
+                setTabAutofillActive(t, false);
+            }
+        }
+        if (primaryTab != null && primaryTab != incoming && !primaryTabClaimed) {
+            setTabAutofillActive(primaryTab, false);
+            primaryTab.container.setVisibility(View.GONE);
+        }
+
         if (outgoing != null && outgoing != incoming) {
             if (outgoing.site != null && SiteUrlHelper.isHttpUrl(outgoing.lastValidUrl)) {
                 siteManager.updateSiteLastUrl(outgoing.site.getId(), outgoing.lastValidUrl);
@@ -622,6 +827,7 @@ public class WebTabPoolManager {
             incoming.container.setVisibility(View.VISIBLE);
             incoming.container.setAlpha(1f);
             incoming.container.setTranslationX(0f);
+            incoming.container.bringToFront();
         }
 
         // Ensure all other background containers remain GONE
@@ -632,10 +838,42 @@ public class WebTabPoolManager {
         }
 
         activeTab = incoming;
+        setTabAutofillActive(incoming, true);
         safeAreaController.applyMode(incoming.topPaddingMode, incoming.webView);
         host.onApplyEffectiveProxy(incoming.site, () -> {});
         host.onOfflineSnapshotStateChanged(incoming.isOfflineSnapshot, incoming.offlineSnapshotSavedAt);
         host.onActiveTabChanged(incoming);
+    }
+
+    private void setTabAutofillActive(@Nullable WebTab tab, boolean active) {
+        if (tab == null) return;
+        tab.container.setAutofillActive(active);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            tab.webView.setImportantForAutofill(
+                    active ? View.IMPORTANT_FOR_AUTOFILL_YES : View.IMPORTANT_FOR_AUTOFILL_NO
+            );
+        }
+        tab.webView.setImportantForAccessibility(
+                active ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        );
+        if (active) {
+            tab.webView.setFocusable(true);
+            tab.webView.setFocusableInTouchMode(true);
+            tab.webView.requestFocus();
+        } else {
+            tab.webView.clearFocus();
+        }
+    }
+
+    private void cancelAutofillSession() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                AutofillManager afm = activity.getSystemService(AutofillManager.class);
+                if (afm != null) {
+                    afm.cancel();
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     private void animateTabTransition(View outgoing, View incoming, int direction) {

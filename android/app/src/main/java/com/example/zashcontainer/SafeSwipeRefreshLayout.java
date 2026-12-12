@@ -1,12 +1,16 @@
 package com.example.zashcontainer;
 
 import android.content.Context;
+import android.os.Build;
+import android.view.ViewStructure;
+import android.view.accessibility.AccessibilityEvent;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 /**
@@ -23,6 +27,7 @@ public class SafeSwipeRefreshLayout extends SwipeRefreshLayout {
     private float initialDownX;
     private float initialDownY;
     private boolean isGestureAllowed = false;
+    private boolean autofillActive = true;
     private int topThresholdPx;
     private int touchSlop;
 
@@ -59,6 +64,42 @@ public class SafeSwipeRefreshLayout extends SwipeRefreshLayout {
 
     public int getTopEdgeThresholdPx() {
         return topThresholdPx;
+    }
+
+    /**
+     * Controls whether this tab container and its child WebView participate in Android
+     * Autofill AssistStructure and Accessibility traversal.
+     * Background keep-alive tabs MUST disable this so hidden WebViews never leak stale
+     * webDomain / virtual AutofillIds to password managers like Bitwarden.
+     */
+    public void setAutofillActive(boolean active) {
+        this.autofillActive = active;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            setImportantForAutofill(active ? IMPORTANT_FOR_AUTOFILL_AUTO : IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        }
+        setImportantForAccessibility(active ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        setDescendantFocusability(active ? FOCUS_AFTER_DESCENDANTS : FOCUS_BLOCK_DESCENDANTS);
+    }
+
+    public boolean isAutofillActive() {
+        return autofillActive;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.O)
+    @Override
+    public void dispatchProvideAutofillStructure(ViewStructure structure, int flags) {
+        if (!autofillActive || getVisibility() != VISIBLE) {
+            return;
+        }
+        super.dispatchProvideAutofillStructure(structure, flags);
+    }
+
+    @Override
+    public boolean dispatchPopulateAccessibilityEvent(AccessibilityEvent event) {
+        if (!autofillActive || getVisibility() != VISIBLE) {
+            return false;
+        }
+        return super.dispatchPopulateAccessibilityEvent(event);
     }
 
     @Override

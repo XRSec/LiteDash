@@ -86,7 +86,8 @@ public final class LiteDashTheme {
         TRASH,
         COPY,
         EXTERNAL,
-        BACKUP
+        BACKUP,
+        MORE_HORIZONTAL
     }
 
     private LiteDashTheme() {}
@@ -320,6 +321,12 @@ public final class LiteDashTheme {
                     tray.lineTo(18.5f * u, 18.5f * u);
                     tray.lineTo(18.5f * u, 15.5f * u);
                     canvas.drawPath(tray, paint);
+                    break;
+                }
+                case MORE_HORIZONTAL: {
+                    canvas.drawCircle(6.5f * u, 12 * u, 1.65f * u, fillPaint);
+                    canvas.drawCircle(12 * u, 12 * u, 1.65f * u, fillPaint);
+                    canvas.drawCircle(17.5f * u, 12 * u, 1.65f * u, fillPaint);
                     break;
                 }
             }

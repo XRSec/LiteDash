@@ -567,7 +567,7 @@ public class MainActivity extends BridgeActivity {
             @Nullable
             @Override
             public SiteItem getActiveSite() {
-                return tabPoolManager.getActiveSite();
+                return tabPoolManager.getActiveSiteOrSnapshot();
             }
 
             @Override
@@ -627,28 +627,32 @@ public class MainActivity extends BridgeActivity {
             public void onOpenSettings() {
                 panelDialogs.showSettingsSheet();
             }
+
+            @Override
+            public void onOpenMoreActions() {
+                panelDialogs.showMoreActionsSheet();
+            }
         };
     }
 
     private List<SiteItem> computeOrderedSwitchSites() {
         List<SiteItem> all = siteManager.getSites();
-        int orderMode = prefs.getInt("switch_order_mode", 0);
-        if (orderMode != 1 || all.size() <= 1) {
+        int orderMode = prefs.getInt("switch_order_mode", SiteOrderHelper.SWITCH_ORDER_OPENED_ONLY);
+        String activeKey = tabPoolManager.getActiveTabKey();
+        List<String> mruKeys = tabPoolManager.getMruSiteIds();
+
+        if (orderMode == SiteOrderHelper.SWITCH_ORDER_OPENED_ONLY) {
+            return SiteOrderHelper.buildOpenedOnlyBilateralOrder(
+                    all,
+                    tabPoolManager.getEphemeralOpenSiteSnapshots(),
+                    activeKey,
+                    mruKeys
+            );
+        }
+        if (orderMode == SiteOrderHelper.SWITCH_ORDER_LIST || all.size() <= 1) {
             return all;
         }
-        Map<String, SiteItem> byId = new LinkedHashMap<>();
-        for (SiteItem s : all) {
-            byId.put(s.getId(), s);
-        }
-        List<SiteItem> ordered = new ArrayList<>();
-        for (String id : tabPoolManager.getMruSiteIds()) {
-            SiteItem hit = byId.remove(id);
-            if (hit != null) {
-                ordered.add(hit);
-            }
-        }
-        ordered.addAll(byId.values());
-        return ordered;
+        return SiteOrderHelper.buildBilateralSwitchOrder(all, activeKey, mruKeys);
     }
 
     private void restoreInitialDestination() {

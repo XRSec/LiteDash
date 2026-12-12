@@ -205,11 +205,24 @@ public class PanelDialogs {
         });
         listLayout.addView(directCard);
 
-        List<SiteItem> sites = host.getSiteManager().getSites();
+        List<SiteItem> rawSites = host.getSiteManager().getSites();
         SiteItem activeSite = host.getTabPool().getActiveSite();
+        String activeTabKey = host.getTabPool().getActiveTabKey();
+        String activeSiteId = activeSite != null ? activeSite.getId() : null;
+        if (activeSiteId == null && activeUrl != null) {
+            SiteItem matchedByUrl = host.getSiteManager().findSiteByUrl(activeUrl);
+            if (matchedByUrl != null) {
+                activeSiteId = matchedByUrl.getId();
+            }
+        }
+        List<SiteOrderHelper.IndexedSite> sortedSites = SiteOrderHelper.sortForControlCenter(
+                rawSites, activeSiteId, host.getTabPool().getMruSiteIds()
+        );
+        List<SiteItem> ephemeralTabs = host.getTabPool().getEphemeralOpenSiteSnapshots();
         List<View> cardViews = new ArrayList<>();
+        List<View> sectionHeaders = new ArrayList<>();
 
-        if (sites.isEmpty()) {
+        if (sortedSites.isEmpty() && ephemeralTabs.isEmpty()) {
             TextView empty = new TextView(activity);
             empty.setText("暂无已保存站点\n点击下方「添加站点」开始部署");
             empty.setTextColor(LiteDashTheme.TEXT_MUTED);
@@ -218,15 +231,80 @@ public class PanelDialogs {
             empty.setPadding(0, LiteDashTheme.dp(activity, 40), 0, LiteDashTheme.dp(activity, 40));
             listLayout.addView(empty);
         } else {
-            for (int i = 0; i < sites.size(); i++) {
-                SiteItem site = sites.get(i);
-                boolean isActive = (activeSite != null && site.getId().equals(activeSite.getId()))
+            int savedActiveCount = 0;
+            for (SiteOrderHelper.IndexedSite entry : sortedSites) {
+                if (entry.isCurrent || entry.isAlive) {
+                    savedActiveCount++;
+                }
+            }
+            int activeSectionCount = savedActiveCount + ephemeralTabs.size();
+            int inactiveSectionCount = sortedSites.size() - savedActiveCount;
+            boolean showActiveHeader = activeSectionCount > 0;
+            boolean showInactiveHeader = activeSectionCount > 0 && inactiveSectionCount > 0;
+            boolean addedActiveHeader = false;
+            boolean addedInactiveHeader = false;
+
+            if (showActiveHeader) {
+                View hdrRow = createActiveGroupHeaderRow(dialog, activeSectionCount);
+                sectionHeaders.add(hdrRow);
+                listLayout.addView(hdrRow);
+                addedActiveHeader = true;
+            }
+
+            // Ephemeral (temporary URL) open sessions first if currently active
+            for (SiteItem eph : ephemeralTabs) {
+                boolean isCurrentEph = eph.getId().equals(activeTabKey);
+                if (isCurrentEph) {
+                    View card = buildEphemeralTabCard(dialog, eph, true);
+                    card.setTag((eph.getName() + " " + eph.getUrl()).toLowerCase(Locale.ROOT));
+                    cardViews.add(card);
+                    listLayout.addView(card);
+                }
+            }
+
+            for (SiteOrderHelper.IndexedSite entry : sortedSites) {
+                SiteItem site = entry.site;
+                boolean isCurrent = entry.isCurrent
+                        || (activeSite != null && site.getId().equals(activeSite.getId()))
                         || (activeUrl != null && (SiteUrlHelper.matchesSite(activeUrl, site.getUrl())
                         || (!site.getWanUrl().isEmpty() && SiteUrlHelper.matchesSite(activeUrl, site.getWanUrl()))));
-                View card = buildSiteCard(dialog, i, site, isActive);
+                boolean isGroupActive = isCurrent || entry.isAlive;
+
+                if (!isGroupActive && !addedInactiveHeader) {
+                    // Render remaining background ephemeral tabs before inactive sites
+                    for (SiteItem eph : ephemeralTabs) {
+                        if (!eph.getId().equals(activeTabKey)) {
+                            View card = buildEphemeralTabCard(dialog, eph, false);
+                            card.setTag((eph.getName() + " " + eph.getUrl()).toLowerCase(Locale.ROOT));
+                            cardViews.add(card);
+                            listLayout.addView(card);
+                        }
+                    }
+                    if (showInactiveHeader) {
+                        TextView hdr = createListGroupLabel("其他站点 (" + inactiveSectionCount + ")", LiteDashTheme.TEXT_MUTED);
+                        sectionHeaders.add(hdr);
+                        listLayout.addView(hdr);
+                    }
+                    addedInactiveHeader = true;
+                }
+
+                // Always pass entry.originalIndex so Edit / Delete / Reorder / Default target the exact SiteManager slot
+                View card = buildSiteCard(dialog, entry.originalIndex, site, isCurrent);
                 card.setTag((site.getName() + " " + site.getUrl() + " " + site.getWanUrl()).toLowerCase(Locale.ROOT));
                 cardViews.add(card);
                 listLayout.addView(card);
+            }
+
+            // If all saved sites were active, append background ephemeral tabs at the end of active section
+            if (!addedInactiveHeader) {
+                for (SiteItem eph : ephemeralTabs) {
+                    if (!eph.getId().equals(activeTabKey)) {
+                        View card = buildEphemeralTabCard(dialog, eph, false);
+                        card.setTag((eph.getName() + " " + eph.getUrl()).toLowerCase(Locale.ROOT));
+                        cardViews.add(card);
+                        listLayout.addView(card);
+                    }
+                }
             }
         }
 
@@ -234,6 +312,9 @@ public class PanelDialogs {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 String query = s.toString().trim().toLowerCase(Locale.ROOT);
+                for (View hdr : sectionHeaders) {
+                    hdr.setVisibility(query.isEmpty() ? View.VISIBLE : View.GONE);
+                }
                 for (View cv : cardViews) {
                     String tag = (String) cv.getTag();
                     cv.setVisibility((tag == null || tag.contains(query)) ? View.VISIBLE : View.GONE);
@@ -288,6 +369,150 @@ public class PanelDialogs {
 
         dialog.setContentView(root);
         dialog.show();
+    }
+
+    private TextView createListGroupLabel(String text, int color) {
+        TextView tv = new TextView(activity);
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tv.setLetterSpacing(0.03f);
+        tv.setPadding(LiteDashTheme.dp(activity, 4), LiteDashTheme.dp(activity, 6),
+                LiteDashTheme.dp(activity, 4), LiteDashTheme.dp(activity, 6));
+        return tv;
+    }
+
+    private LinearLayout createActiveGroupHeaderRow(Dialog parentDialog, int activeCount) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(LiteDashTheme.dp(activity, 4), LiteDashTheme.dp(activity, 4),
+                LiteDashTheme.dp(activity, 2), LiteDashTheme.dp(activity, 6));
+
+        TextView tv = new TextView(activity);
+        tv.setText("● 已打开会话 (" + activeCount + ")");
+        tv.setTextColor(LiteDashTheme.ACCENT_EMERALD);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tv.setLetterSpacing(0.03f);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(tv);
+
+        if (activeCount >= 2) {
+            TextView btnCloseOthers = UiKit.createPill(
+                    activity,
+                    "关闭其他后台",
+                    LiteDashTheme.ACCENT_DANGER_SOFT,
+                    LiteDashTheme.ACCENT_DANGER,
+                    LiteDashTheme.BORDER_DANGER
+            );
+            btnCloseOthers.setPadding(LiteDashTheme.dp(activity, 9), LiteDashTheme.dp(activity, 4),
+                    LiteDashTheme.dp(activity, 9), LiteDashTheme.dp(activity, 4));
+            btnCloseOthers.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                int closed = host.getTabPool().closeOtherBackgroundTabs();
+                if (closed > 0) {
+                    Toast.makeText(activity, "已关闭 " + closed + " 个后台标签页", Toast.LENGTH_SHORT).show();
+                }
+                parentDialog.dismiss();
+                showControlCenter();
+            });
+            row.addView(btnCloseOthers);
+        }
+        return row;
+    }
+
+    private View buildEphemeralTabCard(Dialog parentDialog, SiteItem eph, boolean isCurrent) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        int hp = LiteDashTheme.dp(activity, 12);
+        int vp = LiteDashTheme.dp(activity, 11);
+        card.setPadding(hp, vp, hp, vp);
+        card.setBackground(UiKit.rippleBox(
+                activity,
+                isCurrent ? LiteDashTheme.SURFACE_CARD_ACTIVE : LiteDashTheme.SURFACE_CARD,
+                Color.parseColor("#24334C"),
+                16f,
+                isCurrent ? LiteDashTheme.ACCENT_EMERALD : LiteDashTheme.BORDER_SUBTLE,
+                isCurrent ? 1.3f : 1f
+        ));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, LiteDashTheme.dp(activity, 9));
+        card.setLayoutParams(lp);
+
+        // Globe badge
+        ImageView icon = new ImageView(activity);
+        int avSize = LiteDashTheme.dp(activity, 42);
+        LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(avSize, avSize);
+        avLp.setMargins(0, 0, LiteDashTheme.dp(activity, 12), 0);
+        icon.setLayoutParams(avLp);
+        icon.setScaleType(ImageView.ScaleType.CENTER);
+        icon.setImageDrawable(LiteDashTheme.createIcon(activity, LiteDashTheme.IconType.GLOBE, LiteDashTheme.ACCENT_ICE, 18f));
+        icon.setBackground(UiKit.box(activity, LiteDashTheme.ACCENT_ICE_SOFT, 13f, LiteDashTheme.BORDER_ICE, 1f));
+        card.addView(icon);
+
+        LinearLayout info = new LinearLayout(activity);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvName = new TextView(activity);
+        tvName.setText(eph.getName());
+        tvName.setTextColor(LiteDashTheme.TEXT_PRIMARY);
+        tvName.setTextSize(15f);
+        tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvName.setSingleLine(true);
+        tvName.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(tvName);
+
+        TextView tvHost = new TextView(activity);
+        tvHost.setText(SiteUrlHelper.extractDisplayHost(eph.getUrl()));
+        tvHost.setTextColor(LiteDashTheme.ACCENT_ICE);
+        tvHost.setTextSize(11.5f);
+        tvHost.setTypeface(Typeface.MONOSPACE);
+        tvHost.setSingleLine(true);
+        tvHost.setEllipsize(TextUtils.TruncateAt.END);
+        tvHost.setPadding(0, LiteDashTheme.dp(activity, 2), 0, LiteDashTheme.dp(activity, 4));
+        info.addView(tvHost);
+
+        LinearLayout tags = new LinearLayout(activity);
+        tags.setOrientation(LinearLayout.HORIZONTAL);
+        addCompactTag(tags, isCurrent ? "当前 · 临时会话" : "保活 · 临时会话", LiteDashTheme.ACCENT_ICE_SOFT, LiteDashTheme.ACCENT_ICE);
+        info.addView(tags);
+        card.addView(info);
+
+        ImageView btnClose = createCardCloseButton(parentDialog, eph.getId(), eph.getName());
+        card.addView(btnClose);
+
+        card.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            parentDialog.dismiss();
+            host.onSwitchToSite(eph, false);
+        });
+        return card;
+    }
+
+    private ImageView createCardCloseButton(Dialog parentDialog, String tabKey, String displayName) {
+        ImageView btnClose = new ImageView(activity);
+        int btnSize = LiteDashTheme.dp(activity, 34);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(btnSize, btnSize);
+        cLp.setMargins(LiteDashTheme.dp(activity, 6), 0, 0, 0);
+        btnClose.setLayoutParams(cLp);
+        btnClose.setContentDescription("关闭标签页");
+        btnClose.setScaleType(ImageView.ScaleType.CENTER);
+        btnClose.setImageDrawable(LiteDashTheme.createIcon(activity, LiteDashTheme.IconType.CLOSE, LiteDashTheme.ACCENT_DANGER, 14f));
+        btnClose.setBackground(UiKit.rippleBox(activity, LiteDashTheme.ACCENT_DANGER_SOFT, Color.parseColor("#4D232A"), 10f, LiteDashTheme.BORDER_DANGER, 1f));
+        btnClose.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            boolean closed = host.getTabPool().closeTab(tabKey);
+            if (closed) {
+                Toast.makeText(activity, "已关闭「" + displayName + "」标签页", Toast.LENGTH_SHORT).show();
+            }
+            parentDialog.dismiss();
+            showControlCenter();
+        });
+        return btnClose;
     }
 
     private View buildSiteCard(Dialog parentDialog, int index, SiteItem site, boolean isActive) {
@@ -451,6 +676,9 @@ public class PanelDialogs {
 
         card.addView(avatarWrap);
         card.addView(info);
+        if (isAlive) {
+            card.addView(createCardCloseButton(parentDialog, site.getId(), site.getName()));
+        }
         card.addView(btnEdit);
 
         card.setOnClickListener(v -> {
@@ -814,14 +1042,15 @@ public class PanelDialogs {
         form.addView(UiKit.createSectionHeader(activity, "手势与悬浮球"));
         LinearLayout gestureCard = UiKit.createSectionCard(activity);
 
-        int orderMode = host.getPrefs().getInt("switch_order_mode", 0);
+        int orderMode = host.getPrefs().getInt("switch_order_mode", SiteOrderHelper.SWITCH_ORDER_OPENED_ONLY);
+        if (orderMode < 0 || orderMode > 2) orderMode = SiteOrderHelper.SWITCH_ORDER_OPENED_ONLY;
         TextView tvOrderLbl = new TextView(activity);
-        tvOrderLbl.setText("长按悬浮球左右快切排序");
+        tvOrderLbl.setText("长按悬浮球左右快切范围");
         tvOrderLbl.setTextColor(LiteDashTheme.TEXT_SECONDARY);
         tvOrderLbl.setTextSize(12f);
         gestureCard.addView(tvOrderLbl);
         gestureCard.addView(UiKit.createSegmentedControl(activity,
-                new String[]{ "按站点列表顺序", "按最近使用顺序" },
+                new String[]{ "仅已打开会话", "全部·活跃优先", "全部·列表序" },
                 orderMode,
                 idx -> host.getPrefs().edit().putInt("switch_order_mode", idx).apply()));
 
@@ -1067,6 +1296,235 @@ public class PanelDialogs {
         dialog.show();
     }
 
+    public void showMoreActionsSheet() {
+        Dialog dialog = openBottomSheet(0f);
+        int bottomInset = host.getSafeAreaController().getNavBottomPx();
+
+        WebTabPoolManager.WebTab activeTab = host.getTabPool().getActiveTab();
+        SiteItem activeSite = activeTab != null ? activeTab.site : null;
+        WebView activeWv = host.getTabPool().getActiveWebView();
+        String currentUrl = activeWv != null && activeWv.getUrl() != null ? activeWv.getUrl() : "";
+        boolean isDesktopUa = activeTab != null && activeTab.isDesktopUa;
+
+        String subtitle = activeSite != null
+                ? activeSite.getName() + " · " + SiteUrlHelper.extractDisplayHost(activeSite.getUrl())
+                : (SiteUrlHelper.isHttpUrl(currentUrl) ? SiteUrlHelper.extractDisplayHost(currentUrl) : "快捷扩展操作");
+
+        LinearLayout root = UiKit.createSheetRoot(activity, "更多工具", subtitle, dialog, bottomInset);
+
+        // 1. Desktop / Mobile UA toggle
+        addMoreActionRow(
+                root,
+                isDesktopUa ? LiteDashTheme.IconType.MOBILE : LiteDashTheme.IconType.DESKTOP,
+                isDesktopUa ? LiteDashTheme.ACCENT_EMERALD : LiteDashTheme.ACCENT_ICE,
+                isDesktopUa ? "切换回移动版网页" : "切换为桌面版网页",
+                "按当前标签页即时切换 User-Agent 并重载",
+                isDesktopUa ? "桌面版" : "移动版",
+                isDesktopUa ? LiteDashTheme.ACCENT_EMERALD_SOFT : LiteDashTheme.SURFACE_ELEVATED,
+                isDesktopUa ? LiteDashTheme.ACCENT_EMERALD : LiteDashTheme.TEXT_SECONDARY,
+                v -> {
+                    dialog.dismiss();
+                    host.getTabPool().toggleDesktopUaActive();
+                }
+        );
+
+        // 2. Hard reload (clear cache)
+        addMoreActionRow(
+                root,
+                LiteDashTheme.IconType.REFRESH,
+                LiteDashTheme.ACCENT_AMBER,
+                "强制清缓存并刷新",
+                "忽略本地离线快照与缓存头，重新拉取最新资源",
+                null, 0, 0,
+                v -> {
+                    dialog.dismiss();
+                    host.getTabPool().reloadActive(true);
+                }
+        );
+
+        // 3. Edit current site (if matched)
+        if (activeSite != null) {
+            List<SiteItem> allSites = host.getSiteManager().getSites();
+            int siteIndex = -1;
+            for (int i = 0; i < allSites.size(); i++) {
+                if (activeSite.getId().equals(allSites.get(i).getId())) {
+                    siteIndex = i;
+                    break;
+                }
+            }
+            if (siteIndex >= 0) {
+                final int editIdx = siteIndex;
+                addMoreActionRow(
+                        root,
+                        LiteDashTheme.IconType.EDIT,
+                        LiteDashTheme.ACCENT_ICE,
+                        "当前站点设置",
+                        "调整顶栏安全区模式、缓存策略、双地址与代理",
+                        null, 0, 0,
+                        v -> {
+                            dialog.dismiss();
+                            showSiteEditor(editIdx, null, null);
+                        }
+                );
+            }
+        }
+
+        // 4. Copy & External open (when HTTP URL is active)
+        if (SiteUrlHelper.isHttpUrl(currentUrl)) {
+            addMoreActionRow(
+                    root,
+                    LiteDashTheme.IconType.COPY,
+                    LiteDashTheme.TEXT_SECONDARY,
+                    "复制当前网址",
+                    currentUrl,
+                    null, 0, 0,
+                    v -> {
+                        copyToClipboard("URL", currentUrl);
+                        Toast.makeText(activity, "已复制当前网址", Toast.LENGTH_SHORT).show();
+                        dialog.dismiss();
+                    }
+            );
+            addMoreActionRow(
+                    root,
+                    LiteDashTheme.IconType.EXTERNAL,
+                    LiteDashTheme.ACCENT_VIOLET,
+                    "外部浏览器打开",
+                    "调用系统默认浏览器访问当前页面",
+                    null, 0, 0,
+                    v -> {
+                        dialog.dismiss();
+                        openExternalUrl(currentUrl);
+                    }
+            );
+        }
+
+        // 4.5 Close current tab (when an open session is active)
+        if (activeTab != null && host.getTabPool().isTabOpen(activeTab.tabKey)) {
+            final String closeKey = activeTab.tabKey;
+            final String closeName = activeSite != null ? activeSite.getName() : "当前页面";
+            addMoreActionRow(
+                    root,
+                    LiteDashTheme.IconType.CLOSE,
+                    LiteDashTheme.ACCENT_DANGER,
+                    "关闭当前标签页",
+                    "释放当前页面保活内存并自动切换到上一活跃会话",
+                    null, 0, 0,
+                    v -> {
+                        dialog.dismiss();
+                        if (host.getTabPool().closeTab(closeKey)) {
+                            Toast.makeText(activity, "已关闭「" + closeName + "」标签页", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+            );
+        }
+
+        // 5. System Settings
+        addMoreActionRow(
+                root,
+                LiteDashTheme.IconType.SLIDERS,
+                LiteDashTheme.ACCENT_EMERALD,
+                "系统设置",
+                "外观显示、缓存与保活上限、快切手势、全局代理与备份",
+                null, 0, 0,
+                v -> {
+                    dialog.dismiss();
+                    showSettingsSheet();
+                }
+        );
+
+        dialog.setContentView(root);
+        dialog.show();
+    }
+
+    private void addMoreActionRow(
+            LinearLayout parent,
+            LiteDashTheme.IconType iconType,
+            int iconColor,
+            String title,
+            @Nullable String desc,
+            @Nullable String badgeText,
+            int badgeBg,
+            int badgeFg,
+            View.OnClickListener onClick
+    ) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int hp = LiteDashTheme.dp(activity, 13);
+        int vp = LiteDashTheme.dp(activity, 11);
+        row.setPadding(hp, vp, hp, vp);
+        row.setBackground(UiKit.rippleBox(
+                activity,
+                LiteDashTheme.SURFACE_CARD,
+                Color.parseColor("#24324A"),
+                15f,
+                LiteDashTheme.BORDER_SUBTLE,
+                1f
+        ));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.setMargins(0, 0, 0, LiteDashTheme.dp(activity, 8));
+        row.setLayoutParams(lp);
+        row.setOnClickListener(onClick);
+
+        ImageView iconView = new ImageView(activity);
+        int iconBox = LiteDashTheme.dp(activity, 34);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(iconBox, iconBox);
+        icLp.setMargins(0, 0, LiteDashTheme.dp(activity, 12), 0);
+        iconView.setLayoutParams(icLp);
+        iconView.setScaleType(ImageView.ScaleType.CENTER);
+        iconView.setImageDrawable(LiteDashTheme.createIcon(activity, iconType, iconColor, 17f));
+        iconView.setBackground(UiKit.box(activity, LiteDashTheme.SURFACE_ELEVATED, 10f, LiteDashTheme.BORDER_SUBTLE, 1f));
+        row.addView(iconView);
+
+        LinearLayout textCol = new LinearLayout(activity);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvTitle = new TextView(activity);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(LiteDashTheme.TEXT_PRIMARY);
+        tvTitle.setTextSize(14.5f);
+        tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(tvTitle);
+
+        if (desc != null && !desc.isEmpty()) {
+            TextView tvDesc = new TextView(activity);
+            tvDesc.setText(desc);
+            tvDesc.setTextColor(LiteDashTheme.TEXT_MUTED);
+            tvDesc.setTextSize(11.5f);
+            tvDesc.setSingleLine(true);
+            tvDesc.setEllipsize(TextUtils.TruncateAt.END);
+            tvDesc.setPadding(0, LiteDashTheme.dp(activity, 2), 0, 0);
+            textCol.addView(tvDesc);
+        }
+        row.addView(textCol);
+
+        if (badgeText != null && !badgeText.isEmpty()) {
+            TextView badge = UiKit.createPill(activity, badgeText, badgeBg, badgeFg, LiteDashTheme.BORDER_SUBTLE);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            bLp.setMargins(LiteDashTheme.dp(activity, 8), 0, 0, 0);
+            badge.setLayoutParams(bLp);
+            row.addView(badge);
+        } else {
+            ImageView chev = new ImageView(activity);
+            int cSize = LiteDashTheme.dp(activity, 18);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(cSize, cSize);
+            cLp.setMargins(LiteDashTheme.dp(activity, 6), 0, 0, 0);
+            chev.setLayoutParams(cLp);
+            chev.setScaleType(ImageView.ScaleType.CENTER);
+            chev.setImageDrawable(LiteDashTheme.createIcon(activity, LiteDashTheme.IconType.CHEVRON_RIGHT, LiteDashTheme.TEXT_MUTED, 14f));
+            row.addView(chev);
+        }
+
+        parent.addView(row);
+    }
+
     public void showSiteActionSheet(int index, SiteItem site) {
         Dialog dialog = openBottomSheet(0f);
         int bottomInset = host.getSafeAreaController().getNavBottomPx();
@@ -1076,6 +1534,15 @@ public class PanelDialogs {
             dialog.dismiss();
             host.onSwitchToSite(site, true);
         });
+        if (host.getTabPool().isSiteAlive(site.getId())) {
+            addActionSheetButton(root, "关闭已打开标签页（释放保活内存）", LiteDashTheme.ACCENT_DANGER, v -> {
+                dialog.dismiss();
+                if (host.getTabPool().closeTab(site.getId())) {
+                    Toast.makeText(activity, "已关闭「" + site.getName() + "」标签页", Toast.LENGTH_SHORT).show();
+                }
+                showControlCenter();
+            });
+        }
         addActionSheetButton(root, site.isDefault() ? "已是默认启动站点" : "设为默认启动站点", LiteDashTheme.ACCENT_AMBER, v -> {
             host.getSiteManager().setDefaultSite(index);
             Toast.makeText(activity, "已设为默认启动站点", Toast.LENGTH_SHORT).show();
