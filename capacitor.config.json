@@ -1,0 +1,16 @@
+{
+  "appId": "com.example.zashcontainer",
+  "appName": "轻舟",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "server": {
+    "allowNavigation": [
+      "*"
+    ]
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "disable"
+    }
+  }
+}

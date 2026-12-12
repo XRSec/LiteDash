@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# OS & IDE
+.DS_Store
+**/.DS_Store
+.idea/
+*.swp
+*.swo
+
+# Local agent / bridge runtime artifacts
+.agents/
+.bridge/
+
+# Logs & temp
+*.log
+npm-debug.log*
+
+# Android local / build / secrets
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.jks
+*.keystore
+*.apk
+*.aab

@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover, user-scalable=no">
+    <meta name="theme-color" content="#0a0d14">
+    <title>轻舟 LiteDash</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --bg-base: #0a0d14;
+            --surface-card: rgba(20, 27, 41, 0.88);
+            --surface-elevated: rgba(26, 35, 52, 0.92);
+            --surface-input: rgba(15, 21, 34, 0.95);
+            --border-subtle: rgba(51, 68, 94, 0.55);
+            --border-accent: rgba(16, 185, 129, 0.65);
+            --text-primary: #f1f5f9;
+            --text-secondary: #94a3b8;
+            --text-muted: #64748b;
+            --accent: #10b981;
+            --accent-soft: rgba(16, 185, 129, 0.14);
+            --ice: #38bdf8;
+            --ice-soft: rgba(56, 189, 248, 0.13);
+            --danger: #f87171;
+            --danger-soft: rgba(248, 113, 113, 0.14);
+            --safe-top: var(--litedash-safe-top, env(safe-area-inset-top, 0px));
+            --safe-bottom: var(--litedash-safe-bottom, env(safe-area-inset-bottom, 0px));
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            background:
+                radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.10), transparent 40%),
+                radial-gradient(circle at 85% 90%, rgba(56, 189, 248, 0.08), transparent 44%),
+                var(--bg-base);
+            color: var(--text-primary);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+            min-height: 100vh;
+            overflow-x: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .page {
+            display: none;
+            padding: calc(18px + var(--safe-top)) 18px calc(22px + var(--safe-bottom));
+            min-height: 100vh;
+            flex-direction: column;
+            opacity: 0;
+            transform: translateY(10px);
+            transition: opacity 0.24s ease, transform 0.24s ease;
+        }
+        .page.active { display: flex; opacity: 1; transform: translateY(0); }
+
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 18px;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .brand-mark {
+            width: 34px;
+            height: 34px;
+            border-radius: 11px;
+            background: var(--accent-soft);
+            border: 1px solid var(--border-accent);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .brand-title {
+            font-size: 20px;
+            font-weight: 700;
+            letter-spacing: 0.3px;
+            color: var(--text-primary);
+        }
+
+        .brand-sub {
+            font-size: 11px;
+            color: var(--text-muted);
+            letter-spacing: 0.4px;
+        }
+
+        .top-actions { display: flex; gap: 8px; }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 10px 14px;
+            border-radius: 12px;
+            border: 1px solid var(--border-subtle);
+            background: var(--surface-elevated);
+            color: var(--text-primary);
+            font-size: 13.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.14s ease, border-color 0.2s ease, background 0.2s ease;
+        }
+        .btn:active { transform: scale(0.97); }
+        .btn-primary {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #fff;
+            box-shadow: 0 8px 20px rgba(16, 185, 129, 0.22);
+        }
+        .btn-ice {
+            background: var(--ice-soft);
+            border-color: rgba(56, 189, 248, 0.4);
+            color: var(--ice);
+        }
+        .btn-danger {
+            background: var(--danger-soft);
+            border-color: rgba(248, 113, 113, 0.4);
+            color: var(--danger);
+        }
+
+        .search-wrap {
+            position: relative;
+            margin-bottom: 14px;
+        }
+        .search-icon {
+            position: absolute;
+            left: 14px;
+            top: 50%;
+            transform: translateY(-50%);
+            pointer-events: none;
+            color: var(--text-muted);
+        }
+
+        input {
+            width: 100%;
+            padding: 12px 14px;
+            border-radius: 12px;
+            border: 1px solid var(--border-subtle);
+            background: var(--surface-input);
+            color: var(--text-primary);
+            font-size: 14.5px;
+            outline: none;
+            transition: border-color 0.18s ease;
+        }
+        .search-wrap input { padding-left: 40px; }
+        input:focus { border-color: var(--accent); }
+        input::placeholder { color: var(--text-muted); }
+
+        .hint-pill {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 9px 12px;
+            margin-bottom: 14px;
+            border-radius: 12px;
+            background: rgba(20, 27, 41, 0.72);
+            border: 1px solid var(--border-subtle);
+            font-size: 12px;
+            color: var(--text-secondary);
+        }
+        .hint-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--accent);
+            flex-shrink: 0;
+        }
+
+        .site-list {
+            list-style: none;
+            flex: 1;
+            overflow-y: auto;
+            padding-bottom: 14px;
+        }
+
+        .site-item {
+            background: var(--surface-card);
+            border: 1px solid var(--border-subtle);
+            border-radius: 16px;
+            padding: 13px 14px;
+            margin-bottom: 10px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            transition: transform 0.15s ease, border-color 0.2s ease;
+        }
+        .site-item:active { transform: scale(0.985); border-color: var(--border-accent); }
+
+        .avatar {
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #059669, #10b981);
+            color: #fff;
+            font-weight: 700;
+            font-size: 15px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .site-info { flex: 1; min-width: 0; cursor: pointer; }
+        .site-name {
+            font-size: 15px;
+            font-weight: 600;
+            margin-bottom: 3px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .site-url {
+            font-size: 12px;
+            color: var(--text-secondary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+
+        .icon-btn {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            border: 1px solid var(--border-subtle);
+            background: var(--surface-elevated);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+
+        .footer-bar { display: flex; gap: 10px; margin-top: 8px; }
+        .footer-bar .btn { flex: 1; padding: 12px; }
+
+        .field-label {
+            display: block;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            margin: 12px 0 6px 2px;
+        }
+
+        .empty-state {
+            text-align: center;
+            color: var(--text-muted);
+            padding: 48px 16px;
+            font-size: 14px;
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="page-list" class="page active">
+        <div class="topbar">
+            <div class="brand">
+                <div class="brand-mark">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="12 3 20 12 12 21 4 12 12 3"></polygon>
+                        <circle cx="12" cy="12" r="2.2" fill="#10b981"></circle>
+                    </svg>
+                </div>
+                <div>
+                    <div class="brand-title">LiteDash</div>
+                    <div class="brand-sub">OBSIDIAN WORKSPACE</div>
+                </div>
+            </div>
+            <div class="top-actions">
+                <button class="btn btn-ice" onclick="openNativeMenu()">控制台</button>
+                <button class="btn" onclick="openNativeSettings()">设置</button>
+            </div>
+        </div>
+
+        <div class="search-wrap">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="7"></circle>
+                <line x1="16.5" y1="16.5" x2="21" y2="21"></line>
+            </svg>
+            <input type="text" id="searchInput" placeholder="搜索站点名称或地址..." oninput="renderList()">
+        </div>
+
+        <div class="hint-pill">
+            <span class="hint-dot"></span>
+            <span>长按悬浮球左右滑动，可零重载秒切已保活站点</span>
+        </div>
+
+        <ul class="site-list" id="siteList"></ul>
+
+        <div class="footer-bar">
+            <button class="btn btn-primary" onclick="openEdit()">+ 添加站点</button>
+            <button class="btn btn-ice" onclick="openNativeMenu()">全部终端</button>
+        </div>
+    </div>
+
+    <div id="page-edit" class="page">
+        <div class="topbar">
+            <div class="brand-title" id="editTitle">添加站点</div>
+            <button class="btn" onclick="nav('page-list')">返回</button>
+        </div>
+        <input type="hidden" id="editId">
+
+        <span class="field-label">站点名称</span>
+        <input type="text" id="editName" placeholder="如：OpenWrt 路由 / 家庭 NAS">
+
+        <span class="field-label">访问地址 (URL)</span>
+        <input type="url" id="editUrl" placeholder="http://192.168.5.1">
+
+        <div class="footer-bar" style="margin-top: 20px;">
+            <button class="btn btn-danger" id="btnDelete" onclick="deleteSite()" style="display:none;">删除</button>
+            <button class="btn btn-primary" onclick="saveSite()">保存站点</button>
+        </div>
+    </div>
+
+    <div id="page-settings" class="page">
+        <div class="topbar">
+            <div class="brand-title">系统设置</div>
+            <button class="btn" onclick="nav('page-list')">返回</button>
+        </div>
+        <div class="site-item" onclick="openNativeSettings()">
+            <div class="site-info">
+                <div class="site-name">打开原生设置面板</div>
+                <div class="site-url">配置安全区、智能缓存、保活上限与代理隧道</div>
+            </div>
+        </div>
+        <div class="site-item" onclick="clearAppCache()">
+            <div class="site-info">
+                <div class="site-name" style="color: var(--danger);">清空本地离线缓存</div>
+                <div class="site-url">重置 WebView 与本地 HTTP 快照副本</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const Storage = {
+            get: () => JSON.parse(localStorage.getItem('litedash_sites') || '[]'),
+            set: (data) => localStorage.setItem('litedash_sites', JSON.stringify(data)),
+            save: (site) => {
+                const sites = Storage.get();
+                if (site.id) {
+                    const idx = sites.findIndex(s => s.id === site.id);
+                    if (idx > -1) sites[idx] = site;
+                    else sites.push(site);
+                } else {
+                    site.id = Date.now().toString();
+                    sites.push(site);
+                }
+                Storage.set(sites);
+            },
+            remove: (id) => Storage.set(Storage.get().filter(s => s.id !== id))
+        };
+
+        let cachedSites = Storage.get();
+        if (cachedSites.length === 0) {
+            Storage.save({ id: "1", name: "CPA 认证面板", url: "https://cpa.xrsec.org" });
+            cachedSites = Storage.get();
+        }
+
+        async function syncFromNative() {
+            try {
+                if (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.AppBridge && Capacitor.Plugins.AppBridge.getSites) {
+                    const res = await Capacitor.Plugins.AppBridge.getSites();
+                    if (res && Array.isArray(res.sites) && res.sites.length > 0) {
+                        cachedSites = res.sites.map((s, idx) => ({
+                            id: s.id || String(idx + 1),
+                            name: s.name || '未命名站点',
+                            url: s.url || ''
+                        }));
+                        Storage.set(cachedSites);
+                        renderList();
+                    }
+                }
+            } catch (e) {}
+        }
+
+        function nav(pageId) {
+            document.querySelectorAll('.page').forEach(p => {
+                p.classList.remove('active');
+                p.style.display = 'none';
+            });
+            const target = document.getElementById(pageId);
+            target.style.display = 'flex';
+            requestAnimationFrame(() => target.classList.add('active'));
+            if (pageId === 'page-list') renderList();
+        }
+
+        function renderList() {
+            const keyword = (document.getElementById('searchInput').value || '').toLowerCase();
+            const sites = Storage.get().filter(s =>
+                (s.name || '').toLowerCase().includes(keyword) || (s.url || '').toLowerCase().includes(keyword)
+            );
+            const listEl = document.getElementById('siteList');
+
+            if (sites.length === 0) {
+                listEl.innerHTML = `<div class="empty-state">暂无匹配站点<br>点击下方按钮添加新面板</div>`;
+                return;
+            }
+
+            listEl.innerHTML = sites.map(site => {
+                const initial = (site.name || 'L').trim().charAt(0).toUpperCase();
+                return `
+                    <li class="site-item">
+                        <div class="avatar">${escapeHtml(initial)}</div>
+                        <div class="site-info" onclick="goToSite('${escapeAttr(site.url)}')">
+                            <div class="site-name">${escapeHtml(site.name)}</div>
+                            <div class="site-url">${escapeHtml(site.url)}</div>
+                        </div>
+                        <div class="icon-btn" onclick="openEdit('${escapeAttr(site.id)}')">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M12 20h9"></path>
+                                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                            </svg>
+                        </div>
+                    </li>
+                `;
+            }).join('');
+        }
+
+        function goToSite(url) {
+            if (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.AppBridge && Capacitor.Plugins.AppBridge.loadUrl) {
+                Capacitor.Plugins.AppBridge.loadUrl({ url: url });
+            } else {
+                window.location.href = url;
+            }
+        }
+
+        function openNativeMenu() {
+            if (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.AppBridge && Capacitor.Plugins.AppBridge.openMenu) {
+                Capacitor.Plugins.AppBridge.openMenu();
+            } else {
+                nav('page-list');
+            }
+        }
+
+        function openNativeSettings() {
+            if (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.AppBridge && Capacitor.Plugins.AppBridge.openSettings) {
+                Capacitor.Plugins.AppBridge.openSettings();
+            } else {
+                nav('page-settings');
+            }
+        }
+
+        function openEdit(id = null) {
+            document.getElementById('editName').value = '';
+            document.getElementById('editUrl').value = '';
+            document.getElementById('editId').value = '';
+            document.getElementById('btnDelete').style.display = 'none';
+            document.getElementById('editTitle').innerText = '添加站点';
+
+            if (id) {
+                const site = Storage.get().find(s => s.id === id);
+                if (site) {
+                    document.getElementById('editName').value = site.name;
+                    document.getElementById('editUrl').value = site.url;
+                    document.getElementById('editId').value = site.id;
+                    document.getElementById('btnDelete').style.display = 'inline-flex';
+                    document.getElementById('editTitle').innerText = '编辑站点';
+                }
+            }
+            nav('page-edit');
+        }
+
+        function saveSite() {
+            const name = document.getElementById('editName').value.trim();
+            let url = document.getElementById('editUrl').value.trim();
+            const id = document.getElementById('editId').value;
+            if (!name || !url) return alert('请填写站点名称和访问地址');
+            if (!url.startsWith('http://') && !url.startsWith('https://')) {
+                url = 'http://' + url;
+            }
+            Storage.save({ id, name, url });
+            if (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.AppBridge && Capacitor.Plugins.AppBridge.addSite) {
+                Capacitor.Plugins.AppBridge.addSite({ name: name, url: url });
+            }
+            nav('page-list');
+        }
+
+        function deleteSite() {
+            if (confirm('确定删除该站点？')) {
+                Storage.remove(document.getElementById('editId').value);
+                nav('page-list');
+            }
+        }
+
+        async function clearAppCache() {
+            if (!confirm('确定清空全部离线缓存快照？')) return;
+            try {
+                if (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.AppBridge) {
+                    await Capacitor.Plugins.AppBridge.clearWebCache();
+                    alert('缓存已清空');
+                }
+            } catch (e) {
+                alert('清理异常：' + e.message);
+            }
+        }
+
+        function escapeHtml(str) {
+            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+        function escapeAttr(str) {
+            return escapeHtml(str).replace(/'/g, '&#39;').replace(/"/g, '&quot;');
+        }
+
+        renderList();
+        syncFromNative();
+    </script>
+</body>
+</html>
